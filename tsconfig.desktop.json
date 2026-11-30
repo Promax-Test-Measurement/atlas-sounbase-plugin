@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["src/soundbase/discover.ts", "src/soundbase/soundbase-adapter.ts"]
+}

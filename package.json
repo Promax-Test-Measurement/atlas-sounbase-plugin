@@ -1,0 +1,26 @@
+{
+  "name": "atlas-plugin",
+  "version": "0.1.6",
+  "private": true,
+  "description": "Live spectrum from PROMAX ATLAS instruments in SoundBase Desktop.",
+  "type": "module",
+  "main": "main.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node main.js",
+    "package:desktop": "python scripts/package-desktop.py",
+    "test": "npm run build && node --test test/foundation.test.mjs test/atlas-identity.test.mjs test/atlas-spectrum.test.mjs",
+    "smoke": "npm run build && node --test test/smoke.test.mjs test/reconnect.test.mjs"
+  },
+  "dependencies": {
+    "@soundbase/plugin-shell": "0.13.0"
+  },
+  "devDependencies": {
+    "@soundbase/plugin-contract": "0.13.0",
+    "@types/node": "20.19.37",
+    "typescript": "5.9.3"
+  }
+}
