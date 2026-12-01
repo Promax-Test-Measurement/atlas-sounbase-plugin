@@ -99,6 +99,11 @@ test('Live Scan discovers the ATLAS and controls its sweep and attenuation', { t
   assert.deepEqual(atlas.commands.filter((command) => command.startsWith('set ATTENUATION_SCALE')), [
     'set ATTENUATION_SCALE 3', 'set ATTENUATION_SCALE 1', 'set ATTENUATION_SCALE 3',
   ]);
+  atlas.setSpectrum({
+    ...graph,
+    SPAN: { START: { VALUE: 470, UNITS: 'MHz' }, STOP: { VALUE: 694, UNITS: 'MHz' } },
+    GRAPH: [-80, -59, -70],
+  });
   const recovered = await readAt(retuned.startHz, retunedTrace.sweepId);
   assert.equal(recovered.stopHz, retuned.stopHz);
   assert.equal(atlas.commands.filter((command) => command === 'set PREF_UNITS dBm').length, 1);
@@ -112,7 +117,8 @@ test('Live Scan discovers the ATLAS and controls its sweep and attenuation', { t
   });
   await delay(350);
   assert.equal(atlas.commands.filter((command) => command === 'set SPECTRUM').length, spanWritesBeforeExternalChange);
-  const lastValid = await request(`${device}/trace`);
+  const lastValid = await request(`${device}/trace?sinceSweepId=0`);
+  assert.equal(lastValid.sweepId, recovered.sweepId);
   assert.equal(lastValid.startHz, retuned.startHz);
   assert.equal(lastValid.stopHz, retuned.stopHz);
 

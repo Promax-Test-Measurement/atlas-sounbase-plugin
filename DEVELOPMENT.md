@@ -32,7 +32,7 @@ npm run smoke
 
 ## Runtime behavior
 
-- The driver opens a TCP connection per command, sends a JSON array followed by CRLF, and accepts reply parameters under `param` or `params`.
+- The driver reuses one TCP connection during Live Scan. It sends a JSON array followed by CRLF and accepts reply parameters under `param` or `params`. Fast mode requests the next trace as soon as the previous reply arrives and suppresses consecutive identical graphs on the same band.
 - A band change is confirmed against the instrument's readback and a stable spectrum trace. The adapter attempts to restore the previous settings if a configuration change fails.
 - Fast mode keeps the band explicitly selected in SoundBase. After 1.5 seconds of off-band traces, it checks the instrument's configured band and retunes if needed. Off-band traces are withheld during recovery.
 - PROMAX divides the frequency span by the number of samples. The adapter reports the frequency of the last sample as `stopHz` to SoundBase. High resolution sweeps publish only after all segments cover the band.
@@ -54,6 +54,6 @@ Use the [local installation instructions](README.md#install-from-the-zip) to loa
 
 - Update the version in `soundbase-plugin.json`, `package.json`, and `package-lock.json` together. Record changes in the [changelog](CHANGELOG.md).
 - Keep the SoundBase contract versions and the installed SDK in sync. The current manifest declares core **1.5** and SpectrumAnalyzer **1.3**.
-- The firmware warning uses `VALIDATED_FIRMWARE` in [the adapter](src/soundbase/soundbase-adapter.ts). The list currently contains **4.5.4**. Connection and trace acquisition have also been exercised on a physical ATLAS NG 6G running **4.5.1**.
+- The firmware warning uses `VALIDATED_FIRMWARE` in [the adapter](src/soundbase/soundbase-adapter.ts). The list contains **4.5.4** and **4.5.6**. Connection and trace acquisition have also been exercised on a physical ATLAS NG 6G running **4.5.1**.
 - Firmware **4.5.1** returned the available RF compensation profiles. With 75 Ω active in Spectrum Analyzer mode, it rejected remote profile selection.
 - The extracted **0.1.4** ZIP has been tested using the service on Windows against the physical ATLAS. End-to-end checks in SoundBase Desktop, including the plot, waterfall, and theme logos, remain pending.

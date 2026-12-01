@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   AtlasCommandError, getAtlasParameters, isRecord, setAtlasMode, setSpectrumPowerUnit, setSpectrumSpan,
 } from './protocol.js';
-import type { AtlasMode } from './protocol.js';
+import type { AtlasMode, AtlasTarget } from './protocol.js';
 
 const SPECTRUM_MODE = 'SPECTRUM_ANALYZER';
 const READY_TIMEOUT_MS = 8_000;
@@ -18,7 +18,7 @@ export type AtlasTrace = AtlasSpan & {
   amplitudes: number[];
 };
 
-async function currentMode(host: string) {
+async function currentMode(host: AtlasTarget) {
   const { MODE } = await getAtlasParameters(host, 'MODE');
   if (typeof MODE !== 'string' || MODE.length === 0) {
     throw new Error('The ATLAS returned an invalid operating mode.');
@@ -26,7 +26,7 @@ async function currentMode(host: string) {
   return MODE;
 }
 
-async function selectMode(host: string, mode: AtlasMode) {
+async function selectMode(host: AtlasTarget, mode: AtlasMode) {
   await setAtlasMode(host, mode);
   const expires = Date.now() + READY_TIMEOUT_MS;
   while (Date.now() < expires) {
@@ -71,7 +71,7 @@ export function sameAtlasSpan(a: AtlasSpan, b: AtlasSpan): boolean {
   return a.startHz === b.startHz && a.stopHz === b.stopHz;
 }
 
-export async function readAtlasSpan(host: string): Promise<AtlasSpan> {
+export async function readAtlasSpan(host: AtlasTarget): Promise<AtlasSpan> {
   const parameters = await getAtlasParameters(host, 'SPECTRUM');
   return decodeSpan(parameters.SPAN_SSF);
 }
@@ -88,11 +88,11 @@ function decodeTrace({ SPECTRUM }: Record<string, unknown>): AtlasTrace {
   return { ...span, unit, amplitudes };
 }
 
-export async function readCurrentAtlasTrace(host: string): Promise<AtlasTrace> {
+export async function readCurrentAtlasTrace(host: AtlasTarget): Promise<AtlasTrace> {
   return decodeTrace(await getAtlasParameters(host, 'SPECTRUM_GRAPH'));
 }
 
-export async function ensureSpectrumMode(host: string): Promise<void> {
+export async function ensureSpectrumMode(host: AtlasTarget): Promise<void> {
   const mode = await currentMode(host);
   if (mode !== SPECTRUM_MODE) {
     if (mode !== 'MAIN') await selectMode(host, 'MAIN');
@@ -107,7 +107,7 @@ export async function ensureSpectrumMode(host: string): Promise<void> {
   }
 }
 
-export async function ensureSpectrumDbm(host: string): Promise<void> {
+export async function ensureSpectrumDbm(host: AtlasTarget): Promise<void> {
   try {
     const { UNITS } = await getAtlasParameters(host, 'PREF_UNITS', { MODE: SPECTRUM_MODE });
     if (typeof UNITS !== 'string' || UNITS.trim() !== 'dBm') {
@@ -120,7 +120,7 @@ export async function ensureSpectrumDbm(host: string): Promise<void> {
 }
 
 export async function readReadyTrace(
-  host: string,
+  host: AtlasTarget,
   { span, unit }: { span?: AtlasSpan; unit?: string } = {},
 ): Promise<AtlasTrace> {
   const expires = performance.now() + READY_TIMEOUT_MS;
@@ -149,7 +149,7 @@ export async function readReadyTrace(
 }
 
 export async function tuneAtlasSpan(
-  host: string,
+  host: AtlasTarget,
   requested: AtlasSpan,
   { previous, unit }: { previous?: AtlasSpan; unit?: string } = {},
 ): Promise<AtlasTrace> {

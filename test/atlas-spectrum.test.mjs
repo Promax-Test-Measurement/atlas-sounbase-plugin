@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { AtlasSpectrumAdapter } from '../dist/soundbase/soundbase-adapter.js';
 import { joinSegmentTraces, planSegmentedSweep } from '../dist/atlas/segmented.js';
@@ -62,18 +63,58 @@ test('reports firmware and accepts dBm traces when PREF_UNITS is unavailable', a
   const adapter = new AtlasSpectrumAdapter(host, undefined, (message) => warnings.push(message));
   assert.equal((await adapter.open()).identity.firmware, '4.5.1');
   assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /firmware 4\.5\.1.*validated list \(4\.5\.4\)/);
+  assert.match(warnings[0], /firmware 4\.5\.1.*validated list \(4\.5\.4, 4\.5\.6\)/);
   assert.equal((await adapter.applyConfig()).pointCount, graph.GRAPH.length);
 });
 
 test('skips the firmware warning for validated or unreported firmware', async (t) => {
-  for (const firmware of ['4.5.4', null]) {
+  for (const firmware of ['4.5.4', '4.5.6', null]) {
     await t.test(firmware ?? 'unreported firmware', async (subtest) => {
       mockAtlas(subtest, { firmware });
       const adapter = new AtlasSpectrumAdapter(host, undefined, (message) => assert.fail(message));
       assert.equal((await adapter.open()).identity.firmware, firmware ?? undefined);
     });
   }
+});
+
+test('polls Fast mode on one connection and publishes only changed graphs', { timeout: 2_000 }, async (t) => {
+  const device = mockAtlas(t, { initialMode: 'SPECTRUM_ANALYZER' });
+  const adapter = new AtlasSpectrumAdapter(host);
+  t.after(() => adapter.close());
+  await adapter.open();
+  const connectionsBeforeSweep = device.connectionAttempts();
+  const traces = [];
+  await adapter.startSweep((samples) => traces.push(samples));
+
+  const graphReads = () => device.commands.filter((command) => command === 'get SPECTRUM_GRAPH').length;
+  await delay(240);
+  assert.ok(graphReads() > 5, 'Fast mode must not wait 100 ms between reads');
+  assert.equal(device.connectionAttempts(), connectionsBeforeSweep + 1);
+  assert.deepEqual(traces, [graph.GRAPH]);
+
+  const next = [-80, -59, -70];
+  device.setSpectrum({ ...graph, GRAPH: next });
+  await delay(50);
+  await adapter.stopSweep();
+  assert.deepEqual(traces, [graph.GRAPH, next]);
+});
+
+test('selects and verifies a listed 75-ohm RF compensation profile', async (t) => {
+  const device = mockAtlas(t, {
+    initialMode: 'SPECTRUM_ANALYZER',
+    rfCompensation: { active: 'Antenna.xml', files: ['Antenna.xml', 'Cable.xml'] },
+  });
+  const adapter = new AtlasSpectrumAdapter(host);
+  const { capabilities } = await adapter.open();
+  const control = capabilities.controls.find(({ id }) => id === 'rfCompensation');
+  assert.equal(control.default, 'Antenna.xml');
+  assert.deepEqual(control.choices.map(({ id }) => id), ['Antenna.xml', 'Cable.xml']);
+  await assert.rejects(adapter.applyConfig({ controls: { rfCompensation: 'Other.xml' } }), /available in 75-ohm mode/);
+  const effective = await adapter.applyConfig({ controls: { rfCompensation: 'Cable.xml' } });
+  assert.equal(effective.controls.rfCompensation, 'Cable.xml');
+  assert.deepEqual(device.commands.filter((command) => command.startsWith('set RF_INPUT_IMPEDANCE')), [
+    'set RF_INPUT_IMPEDANCE Cable.xml',
+  ]);
 });
 
 test('keeps Auto when active and allows selecting a manual step', async (t) => {

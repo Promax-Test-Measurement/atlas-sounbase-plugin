@@ -1,5 +1,6 @@
 import { readAtlasSpan, readReadyTrace, sameAtlasSpan, tuneAtlasSpan } from './spectrum.js';
 import type { AtlasSpan, AtlasTrace } from './spectrum.js';
+import type { AtlasTarget } from './protocol.js';
 
 export const DEFAULT_SEGMENT_MHZ = 40;
 export const MAX_SEGMENTS = 8;
@@ -65,7 +66,7 @@ export function joinSegmentTraces(parts: AtlasTrace[], span: AtlasSpan, unit: st
   return { ...span, unit, amplitudes };
 }
 
-export async function readSegmentedTrace(host: string, plan: SegmentedSweep, unit: string, cancelled: () => boolean) {
+export async function readSegmentedTrace(host: AtlasTarget, plan: SegmentedSweep, unit: string, cancelled: () => boolean) {
   let previous = await readAtlasSpan(host);
   const parts: AtlasTrace[] = [];
   for (const segment of plan.segments) {
