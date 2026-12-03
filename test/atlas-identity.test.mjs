@@ -18,7 +18,7 @@ function mockDevice(t, sendReply) {
     },
   });
   t.mock.method(net, 'createConnection', (options) => {
-    assert.deepEqual(options, { host: address, port: 2222 });
+    assert.deepEqual(options, { host: address, port: 2222, noDelay: true });
     queueMicrotask(() => socket.emit('connect'));
     return socket;
   });

@@ -12,9 +12,11 @@ export const graph = {
 export function mockAtlas(t, {
   initialMode = 'MAIN', transientGraphError = false, spectrum = graph, model = 'ATLaS NG 6G', firmware = '4.5.1',
   family = 'ATLaS', supportsSpectrum = true, supportsPowerUnits = true,
-  initialAutomaticAttenuation = false, port = 2222,
+  initialAutomaticAttenuation = false, rfCompensation, port = 2222,
 } = {}) {
   const commands = [];
+  const sockets = new Set();
+  t.after(() => { for (const socket of sockets) socket.destroy(); });
   let connectionAttempts = 0;
   let online = true;
   let serialNumber = '000000001';
@@ -31,8 +33,17 @@ export function mockAtlas(t, {
   let attenuationScale = 2;
   let automaticAttenuation = initialAutomaticAttenuation;
   let rejectNextAttenuation = false;
+  let activeProfile = rfCompensation?.active;
 
   function replyTo({ get, set }) {
+    if (set?.RF_INPUT_IMPEDANCE) {
+      const { IMPEDANCE, COMPENSATION_FILE } = set.RF_INPUT_IMPEDANCE;
+      assert.equal(IMPEDANCE, 75);
+      commands.push(`set RF_INPUT_IMPEDANCE ${COMPENSATION_FILE}`);
+      if (!rfCompensation?.files.includes(COMPENSATION_FILE)) return { result: 5 };
+      activeProfile = COMPENSATION_FILE;
+      return { result: 0 };
+    }
     if (set?.ATTENUATION_SCALE) {
       const { AUTOMATIC_SCALES, SCALE } = set.ATTENUATION_SCALE;
       if (AUTOMATIC_SCALES === 'ON') {
@@ -90,6 +101,12 @@ export function mockAtlas(t, {
           SCALE: attenuationScale,
           SCALES_ATTENUATION: attenuationSteps,
         } };
+      case 'RF_INPUT_IMPEDANCE':
+        return rfCompensation ? { result: 0, param: {
+          IMPEDANCE: rfCompensation.impedance ?? 75,
+          COMPENSATION_FILE: activeProfile,
+          FILES_LIST: rfCompensation.files,
+        } } : { result: 1 };
       case 'SPECTRUM':
         return { result: 0, param: { SPAN_SSF: configuredSpan } };
       case 'SPECTRUM_GRAPH':
@@ -116,16 +133,23 @@ export function mockAtlas(t, {
   const connect = net.createConnection;
   t.mock.method(net, 'createConnection', (endpoint, ...args) => {
     if (endpoint?.host !== host) return connect(endpoint, ...args);
-    assert.deepEqual(endpoint, { host, port });
+    assert.deepEqual(endpoint, { host, port, noDelay: true });
     connectionAttempts++;
     const socket = new Duplex({
       read() {},
       write(chunk, _encoding, done) {
         const [request] = JSON.parse(chunk.toString('utf8'));
-        this.push(JSON.stringify([replyTo(request)]));
-        done();
+        const reply = JSON.stringify([replyTo(request)]);
+        const send = () => {
+          if (!this.destroyed) this.push(reply);
+          done();
+        };
+        if (request.get && Object.hasOwn(request.get, 'SPECTRUM_GRAPH')) setTimeout(send, 5);
+        else send();
       },
     });
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
     queueMicrotask(() => {
       if (online) socket.emit('connect');
       else socket.destroy(Object.assign(new Error('Mock ATLAS disconnected'), { code: 'ECONNREFUSED' }));
@@ -139,6 +163,7 @@ export function mockAtlas(t, {
     connectionAttempts: () => connectionAttempts,
     disconnect() {
       online = false;
+      for (const socket of sockets) socket.destroy();
     },
     reconnect(options = {}) {
       online = true;

@@ -8,7 +8,7 @@ Use a PROMAX ATLAS instrument as a live spectrum source in SoundBase Desktop. In
 - A PROMAX ATLAS model that provides spectrum traces over TCP. The plugin checks the manufacturer and ATLAS family during discovery and manual setup.
 - A network route from the computer to the instrument's **IP CTRL** interface. The default command port is TCP **2222**. Find the instrument's address under **Settings → Network** on the ATLAS.
 
-The firmware validation list contains **4.5.4**. If the instrument reports a different version, the plugin continues connecting and records a warning in its log.
+The firmware validation list contains **4.5.4** and **4.5.6**. If the instrument reports a different version, the plugin continues connecting and records a warning in its log.
 
 ## Install from the ZIP
 
@@ -42,12 +42,14 @@ The firmware validation list contains **4.5.4**. If the instrument reports a dif
 
 | Sweep mode | How it works |
 | --- | --- |
-| **Fast** | Reads the full selected band in one pass. Use it for faster updates across the band. |
+| **Fast** | Reads the full selected band over a persistent connection and publishes each change in the trace. |
 | **High resolution** | Divides the band into narrower segments and publishes a trace after all segments have been acquired. Expect slower updates as the number of segments increases. |
 
 **Target segment width** applies in High resolution mode and defaults to **40 MHz**. The plugin uses up to eight segments, so a wide band may require wider segments than the target. The device's status shows the segment count, the width actually used, and the estimated sweep time.
 
 **Input attenuation** shows the manual steps reported by the connected ATLAS. The plugin verifies each change on the instrument. If the ATLAS reports that Auto is active, the control displays **Auto (instrument)**. Use the instrument to enable Auto when that option is available.
+
+**Antenna/cable profile** lists the RF compensation files reported by an ATLAS with 75 Ω input impedance. If the control is missing, select Spectrum Analyzer mode on the instrument and reopen the device in SoundBase. Some firmware versions require applying the profile on the instrument.
 
 ## Instrument settings and limitations
 
@@ -55,7 +57,7 @@ The firmware validation list contains **4.5.4**. If the instrument reports a dif
 - When a High resolution sweep stops, the plugin restores the full selected band if the ATLAS is reachable. The ATLAS stays in Spectrum Analyzer mode with dBm selected.
 - In Fast mode, Live Scan restores the band selected in SoundBase if it detects a sustained change on the ATLAS. While Live Scan is stopped, you can adjust the band directly on the instrument.
 - If the connection drops during Live Scan, the plugin shows **Reconnecting** and retries for about 30 seconds. Any trace on the plot is the last one received. Sweeping resumes once the same ATLAS answers and the plugin can acquire a fresh trace in the previous band. Stopping Live Scan cancels further retries.
-- Set resolution bandwidth (RBW), detector and RF input compensation on the instrument. The plugin's attenuation control uses the steps available on that instrument.
+- Set resolution bandwidth (RBW) and detector on the instrument. The plugin's attenuation control uses the steps available on that instrument.
 
 ## Troubleshooting
 
