@@ -1,11 +1,9 @@
-import { setImmediate as yieldToEventLoop, setTimeout as delay } from 'node:timers/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { formatAtlasAddress, parseAtlasAddress } from '../atlas/address.js';
 import { applyAtlasAttenuation, readAtlasAttenuation } from '../atlas/attenuation.js';
 import type { AtlasAttenuation } from '../atlas/attenuation.js';
 import { describeAtlas, identifyAtlas } from '../atlas/identify.js';
-import { AtlasCommandError, AtlasConnection, AtlasConnectionError } from '../atlas/protocol.js';
-import { applyRfCompensation, readRfCompensation } from '../atlas/rf-compensation.js';
-import type { RfCompensation } from '../atlas/rf-compensation.js';
+import { AtlasConnectionError } from '../atlas/protocol.js';
 import {
   DEFAULT_SEGMENT_MHZ, MAX_SEGMENTS, MAX_SEGMENT_MHZ,
   planSegmentedSweep, readSegmentedTrace, segmentSize, sweepMode,
@@ -17,7 +15,7 @@ import {
 } from '../atlas/spectrum.js';
 import type { AtlasSpan, AtlasTrace } from '../atlas/spectrum.js';
 
-const SEGMENTED_INTERVAL_MS = 100;
+const POLL_INTERVAL_MS = 100;
 const FAST_RETUNE_DELAY_MS = 1_500;
 const SEGMENT_ESTIMATE_MS = 1_500;
 const RECONNECT_INTERVAL_MS = 1_000;
@@ -27,19 +25,19 @@ const MIN_FREQUENCY_HZ = 5_000_000;
 const MAX_FREQUENCY_HZ = 6_000_000_000;
 const MIN_SPAN_HZ = 1_000_000;
 const LIVE_SCAN_UNIT = 'dBm';
-const VALIDATED_FIRMWARE = ['4.5.4', '4.5.6'];
+const VALIDATED_FIRMWARE = ['4.5.4'];
 const deviceOperations = new Map<string, Promise<void>>();
 const sweepOwners = new Map<string, AtlasSpectrumAdapter>();
 
 type TraceGeometry = { startHz: number; stopHz: number; pointCount: number };
 type TraceReceiver = (amplitudesDbm: number[]) => void;
 type SweepRequest = Partial<AtlasSpan> & {
-  controls?: { attenuation?: unknown; rfCompensation?: unknown; sweepMode?: unknown; segmentMHz?: unknown };
+  controls?: { attenuation?: unknown; sweepMode?: unknown; segmentMHz?: unknown };
 };
 type SweepEstimate = { segmentCount: number; segmentWidthHz: number; sweepTimeMs: number };
 type DeviceWarning = { id: string; severity: 'info' | 'warning'; message: string };
 type EffectiveConfig = TraceGeometry & {
-  controls: { attenuation?: string; rfCompensation?: string; sweepMode: SweepMode; segmentMHz: number };
+  controls: { attenuation?: string; sweepMode: SweepMode; segmentMHz: number };
   resolved?: SweepEstimate;
 };
 
@@ -86,12 +84,6 @@ function geometryOf(trace: AtlasTrace, pointCount = trace.amplitudes.length): Tr
   return { startHz, stopHz: startHz + (pointCount - 1) * stepHz, pointCount };
 }
 
-function sameTrace(current: AtlasTrace, previous: AtlasTrace | undefined): boolean {
-  return previous !== undefined && sameAtlasSpan(current, previous) && current.unit.trim() === previous.unit.trim() &&
-    current.amplitudes.length === previous.amplitudes.length &&
-    current.amplitudes.every((sample, index) => sample === previous.amplitudes[index]);
-}
-
 export class AtlasSpectrumAdapter {
   onEffectiveConfig?: (configuration: EffectiveConfig) => void;
   onFatal?: (error: unknown) => void;
@@ -99,8 +91,6 @@ export class AtlasSpectrumAdapter {
 
   readonly #host: string;
   readonly #warn?: (message: string) => void;
-  #connection?: AtlasConnection;
-  #previousFastTrace?: AtlasTrace;
   #geometry?: TraceGeometry;
   #nativeSpan?: AtlasSpan;
   #bandSelected = false;
@@ -109,7 +99,6 @@ export class AtlasSpectrumAdapter {
   #segmented?: SegmentedSweep;
   #segmentMHz = DEFAULT_SEGMENT_MHZ;
   #attenuation?: AtlasAttenuation;
-  #rfCompensation?: RfCompensation;
   #sweep?: { cancel: AbortController; done: Promise<void> };
   #pendingConfigurations = 0;
 
@@ -121,22 +110,16 @@ export class AtlasSpectrumAdapter {
     this.#warn = warn;
   }
 
-  get #target() {
-    return this.#connection ?? this.#host;
-  }
-
   async open() {
-    const identity = await describeAtlas(this.#target);
+    const identity = await describeAtlas(this.#host);
     this.#serialNumber = identity.serialNumber;
     if (identity.firmware && !VALIDATED_FIRMWARE.includes(identity.firmware)) {
       this.#warn?.(
         `ATLAS at ${this.#host} is running firmware ${identity.firmware}, which is outside the validated list (${VALIDATED_FIRMWARE.join(', ')}).`,
       );
     }
-    const attenuation = await readAtlasAttenuation(this.#target).catch(() => undefined);
+    const attenuation = await readAtlasAttenuation(this.#host).catch(() => undefined);
     this.#attenuation = attenuation;
-    const compensation = await readRfCompensation(this.#target).catch(() => undefined);
-    this.#rfCompensation = compensation;
     const controls = attenuation ? [{
       id: 'attenuation',
       type: 'dropdown',
@@ -168,11 +151,6 @@ export class AtlasSpectrumAdapter {
             help: `Applies to High resolution mode. Wide bands are divided into up to ${MAX_SEGMENTS} segments.`,
           },
           ...controls,
-          ...(compensation ? [{
-            id: 'rfCompensation', type: 'dropdown', label: 'Antenna/cable profile',
-            default: compensation.active,
-            choices: compensation.files.map((file) => ({ id: file, label: file })),
-          }] : []),
         ],
       },
     };
@@ -188,29 +166,23 @@ export class AtlasSpectrumAdapter {
       }
       const hasRequestedSpan = request.startHz !== undefined || request.stopHz !== undefined;
       const value = request.controls?.attenuation;
-      const profile = request.controls?.rfCompensation;
       const mode = sweepMode(request.controls?.sweepMode, this.#segmented ? 'segmented' : 'fast');
       const width = segmentSize(request.controls?.segmentMHz, this.#segmentMHz);
       const planChanged = (mode === 'segmented') !== Boolean(this.#segmented) ||
         (mode === 'segmented' && width !== this.#segmentMHz);
       const refresh = hasRequestedSpan || planChanged || !this.#sweep || !this.#geometry || !this.#nativeSpan;
-      if (refresh || value !== undefined || profile !== undefined) {
+      if (refresh || value !== undefined) {
         await this.#prepareLiveScan();
       }
       const previous = this.#attenuation || value !== undefined
-        ? await readAtlasAttenuation(this.#target) : undefined;
+        ? await readAtlasAttenuation(this.#host) : undefined;
       const scale = previous && value !== undefined ? requestedAttenuation(value, previous) : undefined;
       const changesAttenuation = scale !== undefined && (previous?.automatic || scale !== previous?.scale);
-      const previousCompensation = profile === undefined ? this.#rfCompensation : await readRfCompensation(this.#target);
-      if (profile !== undefined && (typeof profile !== 'string' || !previousCompensation?.files.includes(profile))) {
-        throw new RangeError('Select an RF compensation profile available in 75-ohm mode on the ATLAS.');
-      }
-      const previousSpan = refresh ? await readAtlasSpan(this.#target) : undefined;
+      const previousSpan = refresh ? await readAtlasSpan(this.#host) : undefined;
       const selectedSpan = this.#segmented?.span ?? (this.#bandSelected ? this.#nativeSpan : undefined);
       const span = previousSpan ? supportedSpan(request, selectedSpan ?? previousSpan) : undefined;
       const changesSpan = span && previousSpan && !sameAtlasSpan(span, previousSpan);
       let attemptedAttenuation = false;
-      let attemptedCompensation = false;
 
       try {
         let geometry = this.#geometry;
@@ -218,8 +190,8 @@ export class AtlasSpectrumAdapter {
         let segmented = this.#segmented;
         if (span && previousSpan) {
           const trace = changesSpan
-            ? await tuneAtlasSpan(this.#target, span, { previous: previousSpan, unit: LIVE_SCAN_UNIT })
-            : await readReadyTrace(this.#target, { span, unit: LIVE_SCAN_UNIT });
+            ? await tuneAtlasSpan(this.#host, span, { previous: previousSpan, unit: LIVE_SCAN_UNIT })
+            : await readReadyTrace(this.#host, { span, unit: LIVE_SCAN_UNIT });
           nativeSpan = { startHz: trace.startHz, stopHz: trace.stopHz };
           if (mode === 'segmented') {
             segmented = planSegmentedSweep(nativeSpan, width);
@@ -232,43 +204,29 @@ export class AtlasSpectrumAdapter {
         }
         if (!geometry || !nativeSpan) throw new Error('Could not determine the ATLAS frequency band.');
 
-        let attenuation = previous;
         if (changesAttenuation) {
           attemptedAttenuation = true;
-          attenuation = await applyAtlasAttenuation(this.#target, scale);
+          this.#attenuation = await applyAtlasAttenuation(this.#host, scale);
+        } else {
+          this.#attenuation = previous;
         }
-        let compensation = previousCompensation;
-        if (typeof profile === 'string' && profile !== previousCompensation?.active) {
-          attemptedCompensation = true;
-          compensation = await applyRfCompensation(this.#target, profile);
-        }
-        this.#attenuation = attenuation;
-        this.#rfCompensation = compensation;
         this.#geometry = geometry;
         this.#nativeSpan = nativeSpan;
         this.#bandSelected ||= hasRequestedSpan;
         this.#segmented = segmented;
         this.#segmentMHz = width;
         this.#connectionLost = false;
-        this.#previousFastTrace = undefined;
         const configuration = this.#configuration(geometry);
         this.#reportWarnings(configuration.resolved);
         return configuration;
       } catch (error) {
         if (error instanceof AtlasConnectionError) throw error;
         const errors = [error];
-        if (attemptedCompensation && previousCompensation && !(error instanceof AtlasCommandError)) {
-          try {
-            await applyRfCompensation(this.#target, previousCompensation.active);
-          } catch (restoreError) {
-            errors.push(restoreError);
-          }
-        }
         if (attemptedAttenuation && previous) {
           try {
             if (!previous.automatic) {
-              await applyAtlasAttenuation(this.#target, previous.scale);
-            } else if (!(await readAtlasAttenuation(this.#target)).automatic) {
+              await applyAtlasAttenuation(this.#host, previous.scale);
+            } else if (!(await readAtlasAttenuation(this.#host)).automatic) {
               throw new Error('Restore Auto attenuation on the instrument.');
             }
           } catch (restoreError) {
@@ -277,7 +235,7 @@ export class AtlasSpectrumAdapter {
         }
         if (changesSpan && previousSpan) {
           try {
-            await tuneAtlasSpan(this.#target, previousSpan, { unit: LIVE_SCAN_UNIT });
+            await tuneAtlasSpan(this.#host, previousSpan, { unit: LIVE_SCAN_UNIT });
           } catch (restoreError) {
             errors.push(restoreError);
           }
@@ -305,7 +263,6 @@ export class AtlasSpectrumAdapter {
         sweepMode: this.#segmented ? 'segmented' : 'fast',
         segmentMHz: this.#segmentMHz,
         ...(this.#attenuation ? { attenuation: attenuationValue(this.#attenuation) } : {}),
-        ...(this.#rfCompensation ? { rfCompensation: this.#rfCompensation.active } : {}),
       },
       ...(segments ? {
         resolved: {
@@ -340,22 +297,21 @@ export class AtlasSpectrumAdapter {
   }
 
   #markConnectionLost() {
-    this.#connection?.close();
     if (this.#connectionLost) return;
     this.#connectionLost = true;
     this.#reportWarnings();
   }
 
   async #verifyInstrument() {
-    const identity = await identifyAtlas(this.#target, RECONNECT_PROBE_TIMEOUT_MS);
+    const identity = await identifyAtlas(this.#host, RECONNECT_PROBE_TIMEOUT_MS);
     if (identity.serialNumber !== this.#serialNumber) {
       throw new Error('A different ATLAS answered at this address. Select the instrument again to start Live Scan.');
     }
   }
 
   async #prepareLiveScan(cancelled?: () => boolean) {
-    await ensureSpectrumMode(this.#target);
-    if (!cancelled?.()) await ensureSpectrumDbm(this.#target);
+    await ensureSpectrumMode(this.#host);
+    if (!cancelled?.()) await ensureSpectrumDbm(this.#host);
   }
 
   async startSweep(onTrace: TraceReceiver) {
@@ -364,8 +320,6 @@ export class AtlasSpectrumAdapter {
 
     this.#requireDeviceAvailable();
     sweepOwners.set(this.#host, this);
-    this.#connection = new AtlasConnection(this.#host);
-    this.#previousFastTrace = undefined;
     const cancel = new AbortController();
     this.#sweep = { cancel, done: this.#capture(onTrace, cancel.signal) };
     if (this.#connectionLost) this.#reportWarnings();
@@ -403,33 +357,30 @@ export class AtlasSpectrumAdapter {
   async #restoreSweepSpan() {
     const plan = this.#segmented;
     if (!plan || plan.segments.length < 2) return;
-    const previous = await readAtlasSpan(this.#target);
+    const previous = await readAtlasSpan(this.#host);
     if (!sameAtlasSpan(previous, plan.span)) {
-      const trace = await tuneAtlasSpan(this.#target, plan.span, { previous, unit: LIVE_SCAN_UNIT });
+      const trace = await tuneAtlasSpan(this.#host, plan.span, { previous, unit: LIVE_SCAN_UNIT });
       if (!sameAtlasSpan(trace, plan.span)) throw new Error('The ATLAS did not restore the full band.');
     }
   }
 
   async #readFastTrace(first: boolean) {
     let trace = first
-      ? await readReadyTrace(this.#target, { unit: LIVE_SCAN_UNIT })
-      : await readCurrentAtlasTrace(this.#target).catch((error: unknown) => {
-        if (!(error instanceof AtlasCommandError) || error.result !== 3) throw error;
-        return readReadyTrace(this.#target, { unit: LIVE_SCAN_UNIT });
-      });
+      ? await readReadyTrace(this.#host, { unit: LIVE_SCAN_UNIT })
+      : await readCurrentAtlasTrace(this.#host);
     if (trace.unit.trim() !== LIVE_SCAN_UNIT) {
-      await ensureSpectrumDbm(this.#target);
-      trace = await readReadyTrace(this.#target, { unit: LIVE_SCAN_UNIT });
+      await ensureSpectrumDbm(this.#host);
+      trace = await readReadyTrace(this.#host, { unit: LIVE_SCAN_UNIT });
     }
     return trace;
   }
 
   async #recoverBand(span: AtlasSpan, cancelled: () => boolean) {
-    const previous = await readAtlasSpan(this.#target);
+    const previous = await readAtlasSpan(this.#host);
     if (cancelled()) return;
     const trace = sameAtlasSpan(previous, span)
-      ? await readReadyTrace(this.#target, { span, unit: LIVE_SCAN_UNIT })
-      : await tuneAtlasSpan(this.#target, span, { previous, unit: LIVE_SCAN_UNIT });
+      ? await readReadyTrace(this.#host, { span, unit: LIVE_SCAN_UNIT })
+      : await tuneAtlasSpan(this.#host, span, { previous, unit: LIVE_SCAN_UNIT });
     if (!sameAtlasSpan(trace, span)) throw new Error('The ATLAS did not recover the band selected in SoundBase.');
     return trace;
   }
@@ -438,7 +389,7 @@ export class AtlasSpectrumAdapter {
     await this.#verifyInstrument();
     if (cancelled()) return;
     await this.#prepareLiveScan(cancelled);
-    if (!cancelled() && this.#attenuation) return readAtlasAttenuation(this.#target);
+    if (!cancelled() && this.#attenuation) return readAtlasAttenuation(this.#host);
   }
 
   #publishTrace(trace: AtlasTrace, onTrace: TraceReceiver, attenuation?: AtlasAttenuation) {
@@ -486,7 +437,7 @@ export class AtlasSpectrumAdapter {
             if (cancelled()) return;
             const previousBand = reconnecting ? this.#nativeSpan : undefined;
             let trace = plan
-              ? await readSegmentedTrace(this.#target, plan, LIVE_SCAN_UNIT, cancelled)
+              ? await readSegmentedTrace(this.#host, plan, LIVE_SCAN_UNIT, cancelled)
               : previousBand
                 ? await this.#recoverBand(previousBand, cancelled)
                 : await this.#readFastTrace(first || reconnecting);
@@ -502,10 +453,7 @@ export class AtlasSpectrumAdapter {
               if (!trace || cancelled()) return;
             }
             offBand = undefined;
-            if (plan || reconnecting || !sameTrace(trace, this.#previousFastTrace)) {
-              if (!plan) this.#previousFastTrace = trace;
-              this.#publishTrace(trace, onTrace, attenuation);
-            }
+            this.#publishTrace(trace, onTrace, attenuation);
             if (reconnecting) {
               reconnectStartedAt = undefined;
               this.#connectionLost = false;
@@ -518,21 +466,14 @@ export class AtlasSpectrumAdapter {
             this.#markConnectionLost();
           }
         });
-        if (this.#connectionLost) await delay(RECONNECT_INTERVAL_MS, undefined, { signal });
-        else if (this.#segmented) await delay(SEGMENTED_INTERVAL_MS, undefined, { signal });
-        else await yieldToEventLoop(undefined, { signal });
+        await delay(this.#connectionLost ? RECONNECT_INTERVAL_MS : POLL_INTERVAL_MS, undefined, { signal });
       }
     } catch (error) {
       if (!signal.aborted) failure = error;
     } finally {
       try {
         await this.#useDevice(async () => {
-          try {
-            if (!this.#connectionLost) await this.#restoreSweepSpan();
-          } finally {
-            this.#connection?.close();
-            this.#connection = undefined;
-          }
+          if (!this.#connectionLost) await this.#restoreSweepSpan();
         });
       } catch (error) {
         if (error instanceof AtlasConnectionError && signal.aborted) this.#markConnectionLost();

@@ -2,10 +2,7 @@
   "manifestVersion": 1,
   "id": "atlas-plugin",
   "name": "PROMAX ATLAS",
-  "version": "0.1.7-rc.1",
-  "platforms": ["win32-x64", "darwin-x64", "darwin-arm64"],
-  "repository": "https://github.com/Promax-Test-Measurement/atlas-sounbase-plugin",
-  "maintainers": [{ "name": "PROMAX", "url": "https://www.promax.es/" }],
+  "version": "0.1.6",
   "contract": {
     "core": "1.5",
     "modules": { "SpectrumAnalyzer": "1.3" }

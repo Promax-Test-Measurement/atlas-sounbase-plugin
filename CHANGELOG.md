@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- Reuse a TCP connection during Live Scan and publish changed traces without a fixed polling delay in Fast mode.
-- Offer the instrument's antenna and cable compensation profiles when available at 75 Ω.
-- Add firmware 4.5.6 to the validated list and declare SoundBase Desktop targets, repository, and maintainer in the manifest.
-
 - Expanded the README into a user guide for installation, Live Scan, troubleshooting, security, and support.
 - Added a maintainer guide covering the project layout, tests, and packaging.
 - Move the plugin's branding assets to `images/`.

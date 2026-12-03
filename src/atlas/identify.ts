@@ -1,5 +1,4 @@
 import { getAtlasParameters } from './protocol.js';
-import type { AtlasTarget } from './protocol.js';
 
 export type AtlasIdentity = {
   manufacturer: string;
@@ -7,7 +6,7 @@ export type AtlasIdentity = {
   serialNumber: string;
 };
 
-export async function identifyAtlas(host: AtlasTarget, timeoutMs?: number): Promise<AtlasIdentity> {
+export async function identifyAtlas(host: string, timeoutMs?: number): Promise<AtlasIdentity> {
   const fields = await getAtlasParameters(host, 'EQUIPMENT', null, timeoutMs);
 
   const { TRADEMARK: manufacturer, FAMILY: family, MODEL_NAME: model, SN: serialNumber } = fields;
@@ -28,7 +27,7 @@ export async function identifyAtlas(host: AtlasTarget, timeoutMs?: number): Prom
   return { manufacturer: manufacturer.trim(), model: model.trim(), serialNumber: serialNumber.trim() };
 }
 
-export async function describeAtlas(host: AtlasTarget): Promise<AtlasIdentity & { firmware?: string }> {
+export async function describeAtlas(host: string): Promise<AtlasIdentity & { firmware?: string }> {
   const identity = await identifyAtlas(host);
   const release = await getAtlasParameters(host, 'RELEASE').catch(() => undefined);
   const firmware = release?.NUMBER;

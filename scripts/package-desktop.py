@@ -14,11 +14,6 @@ if manifest["id"] != package["name"] or manifest["version"] != package["version"
 
 entrypoint = manifest["runtime"]["entrypoint"]
 files = [root / "soundbase-plugin.json", root / entrypoint]
-license_file = root / "LICENSE"
-if manifest.get("license") and not license_file.is_file():
-    raise SystemExit("The manifest declares a license. Add its LICENSE file before packaging.")
-if license_file.is_file():
-    files.append(license_file)
 runtime_package = {
     key: package[key]
     for key in ("name", "version", "private", "description", "type", "main", "engines", "dependencies")
